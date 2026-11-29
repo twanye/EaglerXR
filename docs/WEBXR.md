@@ -82,8 +82,9 @@ false and the render loop is byte-for-byte the old path.
   (`buttons[3]`), into `__eaglerXR.cd`
   (2 slots x 16 floats; slot 0 = left, 1 = right). `selectstart/end` and
   `squeezestart/end` events are OR-ed into trigger/squeeze so input sources
-  without a gamepad (e.g. pinching tracked hands, if the browser exposes them as
-  tracked pointers) can still act. Layout: `PlatformWebXR` class comment.
+  without a gamepad can still act. The grip pose is no longer read: the laser,
+  the pick ray, the menu cursor and the drawn arm all use the target ray (see
+  Visible hands). Layout: `PlatformWebXR` class comment.
 - **Aim controller**: the main (right) controller; the other one when it is the
   only tracked pointer (`XRControllerInput26.aimSlot()`).
 - **Pick ray** (`XRControllerInput26.computeRay`): the controller's ray is mapped
@@ -164,6 +165,7 @@ Right-handed (main = right controller, off = left). `leftHanded` swaps hands.
   | `roomscaleBreaking` | `1` | swing to mine / attack |
   | `hurtCamComfort` | `1` | 1 = no damage tilt/shake in the headset (Vivecraft default) |
   | `vivecraftNetwork` | `0` | 1 = speak the Vivecraft server protocol (experimental) |
+  | `handTracking` | `1` | 1 = tracked hands act as pointers (pinch = click); 0 = hand input sources are ignored |
 
   Changes made in the VR Settings screen apply immediately (no need to re-enter VR).
   Example from the console: `localStorage.setItem('eaglerxr.smoothTurn', '1')`, then re-enter VR.
@@ -229,12 +231,42 @@ Menus/screens still use the room-fixed screen panel.
 
 #### Visible hands
 
-The web layer draws a simple Minecraft-style arm at each controller's **grip
-pose** (target-ray pose if no grip space): a skin-coloured hand cube (7 cm) and a
-teal sleeve towards the elbow, flat-shaded. Drawn per eye after the world, before
+The web layer draws a simple Minecraft-style arm in each controller's
+**target-ray (aim) frame with a fixed offset**, as Vivecraft draws its
+controllers from the aim pose: a skin-coloured hand cube (7 cm) whose front face
+holds the ray origin, and a teal sleeve running back along the ray, flat-shaded.
+So the laser always leaves the drawn hand and points where the hand points; the
+pick ray and the menu cursor follow the same ray. (Earlier the arm used the grip
+pose, which on Quest Touch differs from the target ray in origin and angle, so
+the laser did not line up with the hand.) Tracked hands get only a small 2.5 cm
+cube at the pinch-ray origin. Drawn per eye after the world, before
 the HUD panel and lasers, without depth testing (the XR layer has no depth
 buffer; back faces are dropped in the vertex shader). VR Settings > **Hands**:
 Off / Both (default) / Main hand. The held item is not drawn in the hand yet.
+
+#### Hand tracking
+
+WebXR cannot force controllers, and the Quest switches to hand tracking by
+itself when the controllers are put down. The stereo session requests the
+`hand-tracking` feature as **optional** (only while the option is On; never
+required). An input source counts as a tracked hand when `inputSource.hand` is
+set, a profile name contains `hand`, or it has no gamepad. Controllers are
+captured before hands, so a controller wins a shared left/right slot.
+- The pinch ray (`targetRaySpace`) aims the laser, the block pick and the menu
+  cursor, like a controller ray.
+- Pinch (`selectstart/end`) = trigger: attack / mine in game, left click in menus.
+  Squeeze events = grip (hotbar step). An off-hand pinch in game uses / places
+  (hands have no A button) instead of dropping the held item.
+- Thumbstick axes and gamepad buttons of a hand are ignored (read as 0), so
+  nothing drifts or sticks; no walking or turning with hands.
+- The arm model is replaced by a small cube; roomscale swinging is off for a
+  tracked main hand.
+- Hands are flagged per slot in `PlatformWebXR.getGuiData()[1]` (bit 0 left
+  slot, bit 1 right slot). When the set of hand slots changes (controllers put
+  down / picked up), input waits until everything is released.
+- VR Settings > **Hand tracking: On/Off** (`eaglerxr.handTracking`, default On).
+  Off: hand input sources are ignored entirely, only controllers act (applies at
+  once); the `hand-tracking` feature is not requested on the next Enter VR.
 
 #### VR Settings screen
 
@@ -389,7 +421,9 @@ Known gaps:
   scale, haptics.
 - VR features stage (title Enter VR, HUD modes, hands, VR Settings, roomscale,
   hurt-camera toggle, Vivecraft protocol) is CI-compiled only; verify on Quest:
-  hand box orientation on the grip pose, Hand HUD placement/legibility, the
+  arm/laser alignment in the target-ray frame (fixed offset guessed, not measured
+  on a Quest Touch), hand tracking (detection, pinch/squeeze events, the
+  controller/hand switch in menus), Hand HUD placement/legibility, the
   2.5 m/s swing threshold, and that settings sliders are usable with the laser.
 - Toggle-sprint / toggle-sneak vanilla options: the VR bindings press and
   release the key mappings, so with "toggle" set each press flips the state.

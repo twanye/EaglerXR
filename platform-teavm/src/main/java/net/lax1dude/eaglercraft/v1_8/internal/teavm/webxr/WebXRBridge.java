@@ -90,10 +90,10 @@ public final class WebXRBridge {
 		B.sd = new Float32Array(62); B.vsync = [];
 		// Controller snapshot, 2 slots x 16 floats (slot 0 = left, 1 = right), see PlatformWebXR.
 		B.cd = new Float32Array(32);
-		// Grip poses (JS only, used to draw the hands): 2 slots x 8 = [valid, x, y, z, qx, qy, qz, qw].
+		// Unused (was the grip pose for the arms; the arms now hang off the target ray). Kept zeroed.
 		B.gp = new Float32Array(16);
-		// VR GUI panel state. gd = [panel mode, -, hit0, u0, v0, hit1, u1, v1] (v from the top), see PlatformWebXR.
-		B.gd = new Float32Array(8);
+		// VR GUI panel state. gd = [panel mode, tracked-hand bits, hit0, u0, v0, hit1, u1, v1] (v from the top), see PlatformWebXR.
+		B.gd = new Float32Array(8); B.hands = 0;
 		B.gui = { mode: 0, laser: 0, aim: 1, tex: null, fbo: null, w: 0, h: 0, ready: false, lastMode: 0,
 		  screenPanel: null, hudPanel: null, hudYaw: null, cur: [null, null], lasers: [] };
 		B.views = null;
@@ -262,7 +262,7 @@ public final class WebXRBridge {
 		};
 		S.updatePanels = function (pose) {
 		  var G = B.gui, gd = B.gd, c = B.cd;
-		  gd.fill(0); G.lasers = []; G.cur = [null, null];
+		  gd.fill(0); gd[1] = B.hands || 0; G.lasers = []; G.cur = [null, null];
 		  if (!pose) return;
 		  var hp = pose.transform.position, f = S.qrot(pose.transform.orientation, 0, 0, -1);
 		  var yaw = Math.atan2(-f[0], -f[2]);
@@ -413,22 +413,28 @@ public final class WebXRBridge {
 		    g.blendFuncSeparate(bl[0], bl[1], bl[2], bl[3]); g.blendEquationSeparate(bl[4], bl[5]);
 		  }
 		};
-		// Simple Minecraft-style arms at each controller's grip pose (target-ray pose as a fallback):
-		// a skin-coloured hand cube and a sleeve towards the elbow (grip +Z). VR Settings "Show hands"
-		// (showHands: 0 off, 1 both hands, 2 main hand only).
+		// Simple Minecraft-style arms drawn in each controller's TARGET-RAY frame with a fixed
+		// offset (as Vivecraft draws its controllers from the aim pose): the ray origin sits on
+		// the hand cube's front face and the sleeve runs back along the ray (+Z), so the laser
+		// visibly leaves the hand and points where the hand points. (Quest Touch grip and
+		// target-ray poses differ in origin and angle; drawing at the grip made the laser
+		// miss the hand.) Tracked hands get only a small cube at the pinch ray origin.
+		// VR Settings "Hands" (showHands: 0 off, 1 both hands, 2 main hand only).
 		S.handModels = function () {
 		  var out = [], mode = S.cfg('showHands', 1) | 0;
 		  if (!mode || !B.stereo) return out;
-		  var main = S.cfg('leftHanded', 0) ? 0 : 1, gp = B.gp, c = B.cd;
+		  var main = S.cfg('leftHanded', 0) ? 0 : 1, c = B.cd;
 		  for (var s = 0; s < 2; ++s) {
 		    if (mode === 2 && s !== main) continue;
-		    var o = s * 8, q, x, y, z;
-		    if (gp[o]) { q = { x: gp[o + 4], y: gp[o + 5], z: gp[o + 6], w: gp[o + 7] }; x = gp[o + 1]; y = gp[o + 2]; z = gp[o + 3]; }
-		    else if (c[s * 16]) { var co = s * 16; q = { x: c[co + 5], y: c[co + 6], z: c[co + 7], w: c[co + 8] }; x = c[co + 2]; y = c[co + 3]; z = c[co + 4]; }
-		    else continue;
-		    var m = S.qmat(q, x, y, z);
-		    out.push({ m: m, c: [0, 0, 0.015], s: [0.07, 0.07, 0.085], col: [0.84, 0.64, 0.52] });
-		    out.push({ m: m, c: [0, 0, 0.13], s: [0.075, 0.075, 0.15], col: [0.0, 0.62, 0.64] });
+		    var co = s * 16;
+		    if (!c[co]) continue;
+		    var m = S.qmat({ x: c[co + 5], y: c[co + 6], z: c[co + 7], w: c[co + 8] }, c[co + 2], c[co + 3], c[co + 4]);
+		    if ((B.hands || 0) & (1 << s)) {
+		      out.push({ m: m, c: [0, 0, 0.012], s: [0.025, 0.025, 0.025], col: [0.84, 0.64, 0.52] });
+		      continue;
+		    }
+		    out.push({ m: m, c: [0, -0.01, 0.04], s: [0.07, 0.07, 0.085], col: [0.84, 0.64, 0.52] });
+		    out.push({ m: m, c: [0, -0.01, 0.155], s: [0.075, 0.075, 0.15], col: [0.0, 0.62, 0.64] });
 		  }
 		  return out;
 		};
@@ -465,39 +471,56 @@ public final class WebXRBridge {
 		// Controllers: target-ray pose (the pointing ray, not the grip) plus trigger /
 		// squeeze / thumbstick / A,B for each tracked-pointer input source, read in
 		// the same XR frame as the viewer pose. select/squeeze events are OR-ed in so
-		// sources without a gamepad (e.g. tracked hands pinching) can still act.
+		// sources without a gamepad can still act. The target ray is the only hand pose:
+		// the laser, the game's pick ray, the menu cursor and the drawn arm all use it.
+		// Tracked hands (inputSource.hand, a hand profile, or no gamepad): pinch (select)
+		// is the trigger, squeeze is the grip, sticks and face buttons read 0. They are
+		// flagged in B.hands (bit 0 left slot, bit 1 right slot, copied to gd[1]) and
+		// skipped entirely when VR Settings "Hand tracking" (handTracking) is Off.
+		// Controllers are taken before hands, so a controller wins a shared slot.
+		S.isHand = function (s) {
+		  if (s.hand) return true;
+		  if (!s.gamepad) return true;
+		  var pr = s.profiles || [];
+		  for (var i = 0; i < pr.length; ++i) { if (String(pr[i]).indexOf('hand') >= 0) return true; }
+		  return false;
+		};
 		S.captureInputs = function (frame) {
-		  var c = B.cd; c.fill(0); B.gp.fill(0);
+		  var c = B.cd; c.fill(0); B.gp.fill(0); B.hands = 0;
 		  var b = null;
 		  function bv(k) { var x = b[k]; return x ? Math.max(x.value || 0, x.pressed ? 1 : 0) : 0; }
 		  var list = frame.session.inputSources;
 		  if (!list) return;
-		  for (var i = 0; i < list.length; ++i) {
-		    var s = list[i];
-		    if (!s || s.targetRayMode !== 'tracked-pointer' || !s.targetRaySpace) continue;
-		    var slot = s.handedness === 'left' ? 0 : (s.handedness === 'right' ? 1 : (c[16] ? 0 : 1));
-		    var o = slot * 16;
-		    if (c[o]) continue;
-		    var rp = frame.getPose(s.targetRaySpace, B.ref);
-		    if (!rp) continue;
-		    var p = rp.transform.position, q = rp.transform.orientation;
-		    var gp = s.gamepad, ax = (gp && gp.axes) || [];
-		    b = (gp && gp.buttons) || [];
-		    c[o] = 1; c[o + 1] = s.handedness === 'left' ? 0 : (s.handedness === 'right' ? 1 : 2);
-		    c[o + 2] = p.x; c[o + 3] = p.y; c[o + 4] = p.z;
-		    c[o + 5] = q.x; c[o + 6] = q.y; c[o + 7] = q.z; c[o + 8] = q.w;
-		    c[o + 9] = Math.max(bv(0), s.__eSel ? 1 : 0);
-		    c[o + 10] = Math.max(bv(1), s.__eSqz ? 1 : 0);
-		    c[o + 11] = (ax.length >= 4 ? ax[2] : (ax.length >= 2 ? ax[0] : 0)) || 0;
-		    c[o + 12] = (ax.length >= 4 ? ax[3] : (ax.length >= 2 ? ax[1] : 0)) || 0;
-		    c[o + 13] = bv(4); c[o + 14] = bv(5); c[o + 15] = bv(3);
-		    if (s.gripSpace) {
-		      var gpo = frame.getPose(s.gripSpace, B.ref);
-		      if (gpo) {
-		        var go = slot * 8, gpp = gpo.transform.position, gq = gpo.transform.orientation;
-		        B.gp[go] = 1; B.gp[go + 1] = gpp.x; B.gp[go + 2] = gpp.y; B.gp[go + 3] = gpp.z;
-		        B.gp[go + 4] = gq.x; B.gp[go + 5] = gq.y; B.gp[go + 6] = gq.z; B.gp[go + 7] = gq.w;
+		  var handsOn = S.cfg('handTracking', 1) !== 0;
+		  for (var pass = 0; pass < 2; ++pass) {
+		    for (var i = 0; i < list.length; ++i) {
+		      var s = list[i];
+		      if (!s || s.targetRayMode !== 'tracked-pointer' || !s.targetRaySpace) continue;
+		      var hand = S.isHand(s);
+		      if (hand !== (pass === 1)) continue;
+		      if (hand && !handsOn) continue;
+		      var slot = s.handedness === 'left' ? 0 : (s.handedness === 'right' ? 1 : (c[16] ? 0 : 1));
+		      var o = slot * 16;
+		      if (c[o]) continue;
+		      var rp = frame.getPose(s.targetRaySpace, B.ref);
+		      if (!rp) continue;
+		      var p = rp.transform.position, q = rp.transform.orientation;
+		      c[o] = 1; c[o + 1] = s.handedness === 'left' ? 0 : (s.handedness === 'right' ? 1 : 2);
+		      c[o + 2] = p.x; c[o + 3] = p.y; c[o + 4] = p.z;
+		      c[o + 5] = q.x; c[o + 6] = q.y; c[o + 7] = q.z; c[o + 8] = q.w;
+		      if (hand) {
+		        B.hands |= 1 << slot;
+		        c[o + 9] = s.__eSel ? 1 : 0;
+		        c[o + 10] = s.__eSqz ? 1 : 0;
+		        continue;
 		      }
+		      var gp = s.gamepad, ax = (gp && gp.axes) || [];
+		      b = (gp && gp.buttons) || [];
+		      c[o + 9] = Math.max(bv(0), s.__eSel ? 1 : 0);
+		      c[o + 10] = Math.max(bv(1), s.__eSqz ? 1 : 0);
+		      c[o + 11] = (ax.length >= 4 ? ax[2] : (ax.length >= 2 ? ax[0] : 0)) || 0;
+		      c[o + 12] = (ax.length >= 4 ? ax[3] : (ax.length >= 2 ? ax[1] : 0)) || 0;
+		      c[o + 13] = bv(4); c[o + 14] = bv(5); c[o + 15] = bv(3);
 		    }
 		  }
 		};
@@ -535,7 +558,7 @@ public final class WebXRBridge {
 		    }
 		    B.views = pose && B.layer ? pose.views : null;
 		  } catch (e) { B.views = null; console.error('eaglerxr: pose capture failed', e); }
-		  try { S.captureInputs(frame); } catch (e) { B.cd.fill(0); console.error('eaglerxr: controller capture failed', e); }
+		  try { S.captureInputs(frame); } catch (e) { B.cd.fill(0); B.hands = 0; console.error('eaglerxr: controller capture failed', e); }
 		  try { S.updatePanels(B.views ? pose : null); } catch (e) { B.gd.fill(0); console.error('eaglerxr: panel update failed', e); }
 		  S.flushVsync();
 		  S.present();
@@ -544,7 +567,7 @@ public final class WebXRBridge {
 		  var wasStereo = B.stereo || B.pending;
 		  B.stereo = false; B.pending = false;
 		  if (B.session && B.session.__eaglerStereo) { B.session = null; B.ref = null; B.active = false; }
-		  B.layer = null; B.sd[0] = 0; B.cd.fill(0); B.gp.fill(0);
+		  B.layer = null; B.sd[0] = 0; B.cd.fill(0); B.gp.fill(0); B.hands = 0;
 		  if (B.gl) { try { S.freeAtlas(B.gl); S.freeGui(B.gl); } catch (e) { } }
 		  B.views = null; B.gd.fill(0); B.gui.mode = 0; B.gui.lastMode = 0; B.gui.screenPanel = null; B.gui.hudPanel = null; B.gui.hudYaw = null; B.gui.lasers = []; B.gui.cur = [null, null];
 		  S.flushVsync();
@@ -558,7 +581,7 @@ public final class WebXRBridge {
 		  B.pending = true; B.msg = 'Starting VR...'; S.updateButton();
 		  S.stage('xr-request-session');
 		  var req;
-		  try { req = navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor'] }); }
+		  try { req = navigator.xr.requestSession('immersive-vr', { optionalFeatures: S.cfg('handTracking', 1) !== 0 ? ['local-floor', 'hand-tracking'] : ['local-floor'] }); }
 		  catch (e) { B.pending = false; B.msg = 'Could not start VR: ' + (e && e.message || e); S.updateButton(); return false; }
 		  req.then(function (s) {
 		    sess = s; s.__eaglerStereo = true;

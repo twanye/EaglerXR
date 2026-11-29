@@ -26,6 +26,7 @@ public class VRSettingsScreen extends OptionsSubScreen {
 	public static final String ROOMSCALE = "roomscaleBreaking";
 	public static final String HURT_COMFORT = "hurtCamComfort";
 	public static final String VIVECRAFT_NET = "vivecraftNetwork";
+	public static final String HAND_TRACKING = "handTracking";
 
 	public VRSettingsScreen(final Screen lastScreen, final Options options) {
 		super(lastScreen, options, Component.literal("VR Settings"));
@@ -52,7 +53,9 @@ public class VRSettingsScreen extends OptionsSubScreen {
 			choice("Walk direction", "moveRelativeToController", 0, List.of(0, 1), List.of("Head", "Off controller"), "Which way pushing the movement stick forward walks."),
 			bool("Auto sprint", "autoSprint", true, "Sprint when the movement stick is pushed past the threshold."),
 			slider("Auto sprint threshold", "sprintThreshold", 0.9F, 5, 10, 0.1F, ""),
-			bool("Roomscale breaking", ROOMSCALE, true, "Swing your main hand into a block to mine it, or at a mob to hit it (as in Vivecraft). The trigger still works.")
+			bool("Roomscale breaking", ROOMSCALE, true, "Swing your main hand into a block to mine it, or at a mob to hit it (as in Vivecraft). The trigger still works."),
+			bool("Hand tracking", HAND_TRACKING, true,
+				"On: when you put the controllers down, your tracked hands point and pinch to click (pinch = trigger). Off: hands are ignored and only controllers act.")
 		);
 		this.list.addHeader(Component.literal("Multiplayer"));
 		this.list.addSmall(

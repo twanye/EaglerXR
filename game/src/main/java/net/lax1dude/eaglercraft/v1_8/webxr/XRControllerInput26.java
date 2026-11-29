@@ -47,6 +47,10 @@ import org.joml.Vector3f;
  * <li>off stick click: sprint (Visor relies on auto-sprint)</li>
  * </ul>
  *
+ * <p>Tracked hands (Quest hand tracking, when VR Settings "Hand tracking" is On): the
+ * pinch ray aims, pinch = trigger (attack / left click), squeeze = grip, an off-hand
+ * pinch uses / places in game; sticks and face buttons read 0, roomscale is off.
+ *
  * <p>With a screen open the controller rays point at the floating GUI panel:
  * trigger = left click, A / X = right click, stick up/down = scroll, main stick
  * click = shift (shift-click), off Y = close the screen (Escape).
@@ -120,6 +124,8 @@ public final class XRControllerInput26 {
 	/** Set when switching between game and GUI input; buttons are ignored until all are released. */
 	private static boolean waitForRelease;
 	private static int lastMode = -1;
+	/** Tracked-hand slot bits of the previous frame (see {@link #isHand}); a change waits for release. */
+	private static int lastHandBits;
 
 	// In-game key mapping state.
 	private static boolean attack, use, jump, sneak, sprint, up, downKey, left, right;
@@ -157,6 +163,7 @@ public final class XRControllerInput26 {
 			yawPlayer = null;
 			optionsLoaded = false;
 			lastMode = -1;
+			lastHandBits = 0;
 			return;
 		}
 		loadOptions();
@@ -167,6 +174,13 @@ public final class XRControllerInput26 {
 			off = -1;
 		}
 		updateButtons(c);
+		int handBits = handBits();
+		if (handBits != lastHandBits) {
+			// Controllers put down / picked up (Quest switches to hand tracking on its own):
+			// ignore the new source until nothing is held, so no click or key sticks.
+			waitForRelease = true;
+			lastHandBits = handBits;
+		}
 
 		boolean loading = minecraft.gui.overlay() != null;
 		Screen screen = minecraft.gui.screen();
@@ -203,7 +217,9 @@ public final class XRControllerInput26 {
 	private static void updateGame(final Minecraft minecraft, final float[] c, final int main, final int off, final float dt) {
 		boolean buttons = !waitForRelease;
 		boolean nextAttack = buttons && isDown(main, TRIGGER);
-		boolean nextUse = buttons && isDown(main, PRIMARY);
+		// Tracked hands have no A button: an off-hand pinch uses / places instead of dropping.
+		boolean offHand = off >= 0 && isHand(off);
+		boolean nextUse = buttons && (isDown(main, PRIMARY) || (offHand && isDown(off, TRIGGER)));
 		boolean nextJump = buttons && isDown(main, SECONDARY);
 		boolean nextSneak = buttons && isDown(main, STICK_CLICK);
 
@@ -276,7 +292,7 @@ public final class XRControllerInput26 {
 			if (off >= 0 && pressed(off, SECONDARY)) {
 				minecraft.pauseGame(false);
 			}
-			if (off >= 0 && pressed(off, TRIGGER)) {
+			if (off >= 0 && !offHand && pressed(off, TRIGGER)) {
 				minecraft.options.keyDrop.eaglerTouchClick();
 			}
 			LocalPlayer player = minecraft.player;
@@ -486,6 +502,19 @@ public final class XRControllerInput26 {
 
 	// ------------------------------------------------------------------ ray
 
+	private static int handBits() {
+		return PlatformWebXR.isPresenting() ? ((int) PlatformWebXR.getGuiData()[1]) & 3 : 0;
+	}
+
+	/**
+	 * True when {@code slot} is a tracked hand (no controller) this frame: pinch = trigger,
+	 * squeeze = grip, no sticks or face buttons, no roomscale swinging. Only reported while
+	 * VR Settings "Hand tracking" is On; when Off the web layer drops hand sources entirely.
+	 */
+	public static boolean isHand(final int slot) {
+		return slot >= 0 && slot < 2 && (handBits() & (1 << slot)) != 0;
+	}
+
 	/** Controller slot that aims (main hand when tracked, else the other one), or -1. */
 	public static int aimSlot() {
 		return PlatformWebXR.isPresenting() ? mainSlot(PlatformWebXR.getControllerData()) : -1;
@@ -575,7 +604,7 @@ public final class XRControllerInput26 {
 	public static void tickRoomscale(final Minecraft minecraft) {
 		LocalPlayer player = minecraft.player;
 		int main = aimSlot();
-		if (!optRoomscale || main < 0 || player == null || minecraft.level == null || minecraft.gameMode == null
+		if (!optRoomscale || main < 0 || isHand(main) || player == null || minecraft.level == null || minecraft.gameMode == null
 			|| minecraft.gui.screen() != null || minecraft.gui.overlay() != null || player.isSpectator()) {
 			rsLastTipRef = null;
 			rsLastTipWorld = null;

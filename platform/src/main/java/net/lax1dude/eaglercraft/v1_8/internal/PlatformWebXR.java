@@ -39,7 +39,8 @@ package net.lax1dude.eaglercraft.v1_8.internal;
  * floats, computed by the web layer against the floating GUI panel):
  * <pre>
  *   [0]      panel shown: 0 none, 1 HUD panel, 2 screen/menu panel
- *   [1]      reserved
+ *   [1]      tracked-hand bits: bit 0 = slot 0, bit 1 = slot 1 is a tracked hand
+ *            (pinch = trigger, squeeze = grip, sticks/face buttons 0)
  *   per slot s (0 left, 1 right) at 2 + 3*s:
  *     +0     1 if that controller's target ray hits the screen panel
  *     +1,2   hit position u (0 left .. 1 right), v (0 top .. 1 bottom)
