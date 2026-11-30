@@ -39,7 +39,8 @@ package net.lax1dude.eaglercraft.v1_8.internal;
  * floats, computed by the web layer against the floating GUI panel):
  * <pre>
  *   [0]      panel shown: 0 none, 1 HUD panel, 2 screen/menu panel
- *   [1]      reserved
+ *   [1]      tracked-hand bits: bit 0 = slot 0, bit 1 = slot 1 is a tracked hand
+ *            (pinch = trigger, squeeze = grip, sticks/face buttons 0)
  *   per slot s (0 left, 1 right) at 2 + 3*s:
  *     +0     1 if that controller's target ray hits the screen panel
  *     +1,2   hit position u (0 left .. 1 right), v (0 top .. 1 bottom)
@@ -151,5 +152,22 @@ public final class PlatformWebXR {
 	/** Numeric VR option (web: globalThis.eaglerXRConfig / localStorage "eaglerxr.KEY"); {@code def} on desktop. */
 	public static float getConfig(final String key, final float def) {
 		return def;
+	}
+
+	/** Persists a VR option (web: localStorage "eaglerxr.KEY"); no-op on desktop. */
+	public static void setConfig(final String key, final float value) {
+	}
+
+	/** True when the browser exposes WebXR at all (navigator.xr); never installs the VR runtime. */
+	public static boolean hasWebXR() {
+		return false;
+	}
+
+	/**
+	 * Whether immersive-vr sessions are supported, for the title-screen Enter VR button: starts the
+	 * browser query on first call; -1 while unknown, 0 no, 1 yes.
+	 */
+	public static int getImmersiveSupport() {
+		return 0;
 	}
 }
